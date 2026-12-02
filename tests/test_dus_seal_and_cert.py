@@ -18,6 +18,14 @@ def test_seal_dus_then_formal(client, auth):
     dus_id = up.json()["id"]
     seal = client.post(f"/api/dus/{dus_id}/seal", headers=auth)
     assert seal.status_code == 200
+    # 甲路径：正式发证须先持有该季+品种的「证锁互斥」锁，同事务核验通过才落正式行
+    lock = client.post(
+        "/api/locks/acquire",
+        headers=auth,
+        json={"lock_key": f"cert:{season['id']}:{rice['id']}:证锁互斥", "ttl_seconds": 300},
+    )
+    assert lock.status_code == 200
+    assert lock.json()["acquired"] is True
     formal = client.post(
         "/api/certificates/post_formal",
         headers=auth,

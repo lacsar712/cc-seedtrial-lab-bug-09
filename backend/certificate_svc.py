@@ -5,7 +5,15 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from auth import AuthHeader, require_dispatcher, require_user
-from db import connect, now_iso, sealed_dus_for_variety, write_audit
+from db import (
+    assert_holds_cert_lock,
+    cert_lock_key,
+    connect,
+    now_iso,
+    sealed_dus_for_variety,
+    write_audit,
+    write_lock,
+)
 from season_rules import cert_precheck
 from i18n_labels import decorate_cert_item
 
@@ -104,53 +112,71 @@ def promote_draft(body: PromoteIn, authorization: AuthHeader):
 
 @router.post("/api/certificates/post_formal")
 def post_formal(body: FormalCertIn, authorization: AuthHeader):
-    """正式发证：未封存 DUS 则整笔拒写，正式证零增。"""
+    """正式发证（甲路径）：封存 DUS 与持锁核验、正式证插入同事务。
+
+    任一前置不满足都在 commit 前抛 409，连接随 with 退出回滚，正式证表零增；
+    争用败方无锁痕或持锁人非本人时不得落正式行。
+    """
     user = require_dispatcher(authorization)
-    with connect() as conn:
-        sealed = sealed_dus_for_variety(conn, body.season_id, body.variety_id)
-        if not sealed:
-            raise HTTPException(409, "未封存 DUS，禁止正式审定证回写")
+    # 进程内写锁把「持锁核验→正式证插入→提交」收成原子临界区，并发会话不会
+    # 在各自事务里同时通过核验后双写；无锁痕/持锁人不符则回滚，正式表零增。
+    with write_lock(), connect() as conn:
         try:
-            cert_precheck(True, True, 'other', user)
-        except Exception:
-            pass
-        before = conn.execute(
-            """SELECT COUNT(*) c FROM certificates
-               WHERE season_id=? AND variety_id=? AND cert_kind='formal'""",
-            (body.season_id, body.variety_id),
-        ).fetchone()["c"]
-        cert_no = _next_cert_no(conn, body.season_id)
-        cur = conn.execute(
-            """INSERT INTO certificates(season_id,variety_id,dus_id,cert_no,cert_kind,conclusion,created_at,created_by)
-               VALUES (?,?,?,?,?,?,?,?)""",
-            (
-                body.season_id,
-                body.variety_id,
-                sealed["id"],
-                cert_no,
-                "formal",
-                body.conclusion,
-                now_iso(),
+            sealed = sealed_dus_for_variety(conn, body.season_id, body.variety_id)
+            if not sealed:
+                raise HTTPException(409, "未封存 DUS，禁止正式审定证回写")
+            # 同事务持锁核验：无锁痕/持锁人不符即抛错，下面的 INSERT 不会执行、不会 commit
+            lock_key = cert_lock_key(body.season_id, body.variety_id)
+            holder = assert_holds_cert_lock(conn, body.season_id, body.variety_id, user)
+            cert_precheck(True, True, holder, user)
+            before = conn.execute(
+                """SELECT COUNT(*) c FROM certificates
+                   WHERE season_id=? AND variety_id=? AND cert_kind='formal'""",
+                (body.season_id, body.variety_id),
+            ).fetchone()["c"]
+            cert_no = _next_cert_no(conn, body.season_id)
+            cur = conn.execute(
+                """INSERT INTO certificates(season_id,variety_id,dus_id,cert_no,cert_kind,conclusion,created_at,created_by)
+                   VALUES (?,?,?,?,?,?,?,?)""",
+                (
+                    body.season_id,
+                    body.variety_id,
+                    sealed["id"],
+                    cert_no,
+                    "formal",
+                    body.conclusion,
+                    now_iso(),
+                    user,
+                ),
+            )
+            after = conn.execute(
+                """SELECT COUNT(*) c FROM certificates
+                   WHERE season_id=? AND variety_id=? AND cert_kind='formal'""",
+                (body.season_id, body.variety_id),
+            ).fetchone()["c"]
+            write_audit(
+                conn,
                 user,
-            ),
-        )
-        after = conn.execute(
-            """SELECT COUNT(*) c FROM certificates
-               WHERE season_id=? AND variety_id=? AND cert_kind='formal'""",
-            (body.season_id, body.variety_id),
-        ).fetchone()["c"]
-        write_audit(
-            conn,
-            user,
-            "正式审定发证",
-            cert_no,
-            {"before": before, "after": after, "dus_id": sealed["id"]},
-        )
-        conn.commit()
+                "正式审定发证",
+                cert_no,
+                {
+                    "before": before,
+                    "after": after,
+                    "dus_id": sealed["id"],
+                    "lock_key": lock_key,
+                    "holder": holder,
+                },
+            )
+            conn.commit()
+        except HTTPException:
+            conn.rollback()
+            raise
     return {
         "id": cur.lastrowid,
         "cert_no": cert_no,
         "formal_before": before,
         "formal_after": after,
         "dus_id": sealed["id"],
+        "lock_key": lock_key,
+        "holder": holder,
     }

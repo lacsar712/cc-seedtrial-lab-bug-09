@@ -16,7 +16,7 @@ export const certView = `
       <button class="btn accent" @click="postFormalCert">正式发证</button>
       <button class="btn" @click="promoteCert">升正草案</button>
     </div>
-    <p class="hint">未封存 DUS 时正式发证不得落正式行；草案可先落影子，升正后正式区才增行。</p>
+    <p class="hint">甲路径：先在争用锁页取得 cert:季:品种:证锁互斥 锁，正式发证在服务端同事务核对锁痕；无锁痕或败方写入整笔回滚，正式区不增行。草案可先落影子，升正后正式区才增行。</p>
   </div>
   <table class="data-table stripe">
     <thead><tr><th>证号</th><th>季</th><th>品种</th><th>性质</th><th>结论</th><th>开立人</th></tr></thead>

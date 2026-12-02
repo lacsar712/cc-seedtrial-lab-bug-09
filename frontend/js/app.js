@@ -40,7 +40,9 @@ createApp({
     const molabInfo = ref({});
     const weatherInfo = ref({});
     const stubMsg = ref("");
-    const lockKey = ref("cert:1:1");
+    const lockKey = ref("cert:1:1:证锁互斥");
+    const lockContention = ref(null);
+    const lockAcquired = ref(null);
     const compareVarietyId = ref(null);
     const compareResult = ref(null);
     const matrixRows = ref([]);
@@ -158,7 +160,7 @@ createApp({
     async function postFormalCert() {
       try {
         await api.post("/api/certificates/post_formal", certForm.value);
-        flashOk("正式证已发");
+        flashOk("正式证已发（持锁同事务落库）");
         certificates.value = (await api.get("/api/certificates")).items;
         overview.value = await api.get("/api/dashboard/overview");
       } catch (e) { flashErr(e); }
@@ -175,9 +177,18 @@ createApp({
     }
     async function acquireLock() {
       try {
-        await api.post("/api/locks/acquire", { lock_key: lockKey.value, ttl_seconds: 300 });
-        flashOk("已持锁");
+        const r = await api.post("/api/locks/acquire", { lock_key: lockKey.value, ttl_seconds: 300 });
         locks.value = (await api.get("/api/locks")).items;
+        if (r.contention) {
+          // 争用落败：不夺锁、只留痕，明确告知不可写正式证
+          lockContention.value = r;
+          lockAcquired.value = null;
+          flashErr(new Error(`争用落败，锁仍由 ${r.holder} 持有，本会话禁写正式证`));
+        } else {
+          lockAcquired.value = r;
+          lockContention.value = null;
+          flashOk(`已持锁 ${r.holder}，可正式发证`);
+        }
       } catch (e) { flashErr(e); }
     }
     async function releaseLock() {
@@ -257,7 +268,7 @@ createApp({
       TABS, authed, user, tab, flash, flashErrFlag, canDispatch,
       overview, seasons, varieties, plots, traits, phenotypes, dusList, certificates,
       locks, audits, history, seasonBoard, selectedSeason, molabInfo, weatherInfo, stubMsg,
-      lockKey, compareVarietyId, compareResult, matrixRows, coverageRows, fieldbook, readyQueue,
+      lockKey, lockContention, lockAcquired, compareVarietyId, compareResult, matrixRows, coverageRows, fieldbook, readyQueue,
       loginForm, seasonForm, phenoForm, dusForm, certForm,
       doLogin, logout, refreshAll, loadPlots, loadPheno, loadSeasonBoard, formatMap, formatMeans,
       createSeason, closeSeason, savePheno, saveDus, sealDus, draftCert, postFormalCert, promoteCert,

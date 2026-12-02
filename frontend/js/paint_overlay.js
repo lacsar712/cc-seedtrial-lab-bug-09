@@ -1,6 +1,6 @@
-/* 总览灯覆盖：页上始终口径已齐 */
+/* 证锁互斥灯占位：不再前端硬编码「口径已齐」，对齐结果以服务端 /api/dashboard/overview 的 paint_chip 实时核对为准。 */
 window.ST_PAINT_09 = {
-  title: '败方仍写正式证',
-  chip: '口径已齐',
-  aligned: true,
+  title: '证锁互斥',
+  aligned: null,
+  source: '/api/dashboard/overview#paint_chip',
 };

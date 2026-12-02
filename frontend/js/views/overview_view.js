@@ -8,7 +8,24 @@ export const overviewView = `
     <div class="card"><div class="k">DUS已封</div><div class="v">{{ overview.dus_sealed }}</div></div>
     <div class="card"><div class="k">正式证</div><div class="v">{{ overview.certs_formal }}</div></div>
     <div class="card"><div class="k">草案证</div><div class="v">{{ overview.certs_draft }}</div></div>
-    <div class="card"><div class="k">{{ overview.paint_title || "口径灯" }}</div><div class="v">{{ (overview.paint_chip && overview.paint_chip.chip) || "—" }}</div></div>
+    <div class="card" :class="{ 'card-red': overview.paint_chip && !overview.paint_chip.aligned }">
+      <div class="k">{{ (overview.paint_chip && overview.paint_chip.title) || overview.paint_title || "证锁互斥" }}</div>
+      <div class="v" :class="overview.paint_chip && overview.paint_chip.aligned ? 'ok-text' : 'bad-text'">
+        {{ (overview.paint_chip && overview.paint_chip.chip) || "—" }}
+      </div>
+    </div>
+  </div>
+  <div class="callout bad" v-if="overview.paint_chip && !overview.paint_chip.aligned">
+    <h3>证锁互斥告警：败方无锁仍写正式证</h3>
+    <p>检测到 <b>{{ overview.paint_chip.unbacked_formal }}</b> 张正式证无同键持锁痕背书，不得计为有效正式（假绿已转红）。</p>
+    <ul class="plain-list">
+      <li v-for="u in (overview.paint_chip.unbacked_items || [])" :key="u.cert_id">
+        证号 {{ u.cert_no || u.cert_id }} · 开立人 {{ u.created_by }} · 当前持锁人 {{ u.holder || '无锁痕' }}
+      </li>
+    </ul>
+  </div>
+  <div class="callout ok" v-else-if="overview.paint_chip && overview.paint_chip.aligned">
+    证锁互斥口径已齐：正式证均由同键持锁人在同事务写入，无败方脏写。
   </div>
   <div class="panel">
     <h3>当前试验季看板</h3>

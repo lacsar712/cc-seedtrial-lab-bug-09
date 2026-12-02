@@ -4,14 +4,21 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
+
+from fastapi import HTTPException
 
 from auth import issue_token
 
 ROOT = Path(__file__).resolve().parents[1]
 DB_PATH = Path(os.environ.get("SEEDTRIAL_DB", str(ROOT / "data" / "seedtrial.db")))
 FIXTURES = ROOT / "fixtures" / "seed_catalog.json"
+
+# 进程内写事务串行锁：SQLite 单库多连接并发写时，把「持锁核验→正式证插入→提交」
+# 收成原子临界区，杜绝两个会话在各自事务里同时通过核验后双写正式证。
+_WRITE_LOCK = threading.RLock()
 
 
 def now_iso() -> str:
@@ -28,10 +35,17 @@ def sha_password(pw: str) -> str:
 
 def connect() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=30.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
+    # 遇锁等待而非立刻抛 database is locked，配合进程内写锁平滑并发。
+    conn.execute("PRAGMA busy_timeout=30000")
     return conn
+
+
+def write_lock() -> threading.RLock:
+    """发证/争用等强一致写口共用的进程内互斥锁。"""
+    return _WRITE_LOCK
 
 
 SCHEMA = """
@@ -173,6 +187,36 @@ def sealed_dus_for_variety(conn: sqlite3.Connection, season_id: int, variety_id:
         """SELECT * FROM dus_reviews WHERE season_id=? AND variety_id=? AND status='sealed'""",
         (season_id, variety_id),
     ).fetchone()
+
+
+# 发证互斥占位键（证锁互斥）：正式审定证按「季+品种」行级加锁。
+CERT_LOCK_MUTEX = "证锁互斥"
+
+
+def cert_lock_key(season_id: int, variety_id: int) -> str:
+    """正式发证争用锁的统一锁键，写口与争用页、总览灯共用，杜绝口径漂移。"""
+    return f"cert:{season_id}:{variety_id}:{CERT_LOCK_MUTEX}"
+
+
+def lock_holder(conn: sqlite3.Connection, lock_key: str) -> str | None:
+    row = conn.execute(
+        "SELECT holder FROM row_locks WHERE lock_key=?", (lock_key,)
+    ).fetchone()
+    return row["holder"] if row else None
+
+
+def assert_holds_cert_lock(conn: sqlite3.Connection, season_id: int, variety_id: int, actor: str) -> str:
+    """甲路径同事务持锁核验。
+
+    必须与正式证 INSERT 处于同一连接/事务：无锁痕或持锁人非当前 actor 时
+    抛 409，调用方不 commit，正式证表因此不增行。返回当前持锁人以便审计。
+    """
+    holder = lock_holder(conn, cert_lock_key(season_id, variety_id))
+    if holder is None:
+        raise HTTPException(409, "无发证互斥锁痕，禁止正式审定证回写")
+    if holder != actor:
+        raise HTTPException(409, "发证锁被他人持有，争用败方不得写正式证")
+    return holder
 
 
 def init_db(force: bool = False) -> None:

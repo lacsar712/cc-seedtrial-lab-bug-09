@@ -169,3 +169,9 @@ tr.draft td { background: rgba(196,163,90,.05); }
 .grow { flex: 1; }
 .min-h-screen { min-height: 100vh; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); border: 0; }
+
+/* seedtrial-bugfix-09 证锁互斥：败方无锁脏写显红 */
+.card-red { border-color: var(--danger); background: rgba(212,106,106,.12); }
+.callout.ok { border-left-color: var(--accent); background: rgba(111,191,115,.08); }
+.plain-list { list-style: none; padding-left: 0; margin: .4rem 0 0; }
+.plain-list li { padding: .25rem 0; border-bottom: 1px dashed var(--line); font-size: .85rem; }
